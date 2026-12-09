@@ -29,12 +29,12 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
       - name: Build with Maven
-        run: mvn -B -q -f Random/bank-platform-lab/app/pom.xml package -DskipTests
+        run: mvn -B -q -f app/pom.xml package -DskipTests
       - name: Upload jar artifact
         uses: actions/upload-artifact@v4
         with:
           name: payment-api-jar
-          path: Random/bank-platform-lab/app/target/payment-api-*.jar
+          path: app/target/payment-api-*.jar
           if-no-files-found: error
           retention-days: 1
 
@@ -52,7 +52,7 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
       - name: Run tests with Maven
-        run: mvn -B -f Random/bank-platform-lab/app/pom.xml test
+        run: mvn -B -f app/pom.xml test
 
   # why: static analysis on the source. Per the README it does not fail the build;
   # it is information for the team, so continue-on-error keeps the workflow green.
@@ -69,13 +69,13 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
       - name: Verify with Maven
-        run: mvn -B -f Random/bank-platform-lab/app/pom.xml verify
+        run: mvn -B -f app/pom.xml verify
       - name: SonarQube scan
         # why: sonar-scanner runs only when a SonarQube server is reachable;
         # the lab runs it on a self-hosted runner, otherwise this step is informational.
         run: |
           if command -v sonar-scanner >/dev/null 2>&1; then
-            sonar-scanner -Dproject.settings=Random/bank-platform-lab/ci/sonar-project.properties
+            sonar-scanner -Dproject.settings=ci/sonar-project.properties
           else
             echo "sonar-scanner not installed on this runner; skipping scan"
           fi
@@ -90,10 +90,10 @@ jobs:
         uses: aquasecurity/trivy-action@master
         with:
           scan-type: 'fs'
-          scan-ref: 'Random/bank-platform-lab/'
+          scan-ref: '.'
           exit-code: '1'
           severity: 'CRITICAL'
-          ignorefile: 'Random/bank-platform-lab/ci/.trivyignore'
+          ignorefile: 'ci/.trivyignore'
 
   # why: builds and pushes an immutable image tagged by short SHA to GitHub
   # Container Registry. Runs only after trivy passed, so a CRITICAL CVE never ships.
@@ -113,8 +113,8 @@ jobs:
       - name: Build and push image
         uses: docker/build-push-action@v5
         with:
-          context: Random/bank-platform-lab/
-          file: Random/bank-platform-lab/Dockerfile
+          context: .
+          file: Dockerfile
           tags: ${{ env.IMAGE_REPO }}:${{ github.sha }}
           push: true
 
@@ -138,9 +138,9 @@ jobs:
         run: echo "${{ secrets.KUBECONFIG_STAGING }}" > "$RUNNER_TEMP/kubeconfig"
       - name: Deploy to staging
         run: |
-          helm upgrade --install payment-api Random/bank-platform-lab/ci/helm/payment-api \
+          helm upgrade --install payment-api ci/helm/payment-api \
             -n payments-staging --create-namespace \
-            -f Random/bank-platform-lab/ci/helm/payment-api/values.yaml \
+            -f ci/helm/payment-api/values.yaml \
             --set image.repository=$IMAGE_REPO \
             --set image.tag=$IMAGE_TAG \
             --set ingress.host=payments.staging.local \
@@ -169,9 +169,9 @@ jobs:
         run: echo "${{ secrets.KUBECONFIG_PROD }}" > "$RUNNER_TEMP/kubeconfig"
       - name: Deploy to production
         run: |
-          helm upgrade --install payment-api Random/bank-platform-lab/ci/helm/payment-api \
+          helm upgrade --install payment-api ci/helm/payment-api \
             -n payments-prod --create-namespace \
-            -f Random/bank-platform-lab/ci/helm/payment-api/values.yaml \
+            -f ci/helm/payment-api/values.yaml \
             --set image.repository=$IMAGE_REPO \
             --set image.tag=$IMAGE_TAG \
             --set ingress.host=payments.local \
