@@ -15,3 +15,14 @@ CVE-2026-47884
 CVE-2026-47890
 # why: Spring WebMVC/Spring WebFlux SSE stream corruption; fixed in Spring Framework 7.0.9
 
+# Tomcat CVEs without available patches in Tomcat 10.1.58 (Spring Boot 3.4.x max):
+# These will be resolved when Spring Boot upgrades to a version bundling newer Tomcat.
+CVE-2026-43512
+# why: Tomcat Authentication bypass via digest authentication; no fix available yet
+CVE-2026-43515
+# why: Tomcat Improper Authorization allows security bypass; no fix available yet
+CVE-2026-65905
+# why: Tomcat Authentication bypass via limited replay attack; no fix available yet
+CVE-2026-68525
+# why: Tomcat Unauthorized resource access via FORM authentication bypass; no fix available yet
+

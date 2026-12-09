@@ -21,9 +21,10 @@
     <properties>
         <java.version>21</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <!-- why: Spring Boot 3.4.0 bundles Tomcat 10.1.33 which has CRITICAL
-          CVEs (CVE-2025-24813 etc.). Override to 10.1.35+ which includes patches. -->
-        <tomcat.version>10.1.35</tomcat.version>
+        <!-- why: Spring Boot 3.4.x bundles Tomcat 10.1.33 which has CRITICAL
+          CVEs (CVE-2025-24813 etc.). Override to 10.1.58+ which includes
+          patches for CVE-2026-41293, CVE-2026-55276, CVE-2026-65182. -->
+        <tomcat.version>10.1.58</tomcat.version>
     </properties>
 
     <dependencies>
