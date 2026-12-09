@@ -1,0 +1,6 @@
+.tools/
+.m2repo/
+app/target/
+*.tar.gz
+*.jar
+.DS_Store
