@@ -1,0 +1,8 @@
+apiVersion: v2
+name: payment-api
+description: Helm chart for the bank-platform-lab payment API
+# why: the chart version tracks the application release cycle; the image tag
+# is set per-deployment from the GitHub commit SHA.
+type: application
+version: 0.1.0
+appVersion: "0.0.1-SNAPSHOT"

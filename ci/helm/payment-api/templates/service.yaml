@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "payment-api.name" . }}
+  labels:
+    {{- include "payment-api.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  # why: kube-proxy / the ingress routes to this service; targetPort 8080 is the app port.
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: {{ .Values.service.targetPort }}
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "payment-api.selectorLabels" . | nindent 4 }}

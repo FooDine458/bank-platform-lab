@@ -1,0 +1,80 @@
+# why: every value here maps to docs/contracts.md sections 3 and 4 so the ci
+# lane and the obs/infra lanes agree on a single source of truth.
+image:
+  repository: ghcr.io/FooDine458/bank-platform-lab/payment-api
+  # why: overridden per-deployment by GitHub Actions to the short commit SHA; never "latest".
+  tag: "0.0.1-SNAPSHOT"
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: false
+  annotations: {}
+  name: ""
+
+# why: Kubernetes Service port 80 forwards to container port 8080 per contract.
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+
+# why: resource requests keep the 8 GB dev laptop and the k3s node healthy;
+# limits prevent a runaway pod from starving its neighbours.
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+# why: the app runs as UID 10001, non-root, no shell, per contract section 3.
+securityContext:
+  runAsUser: 10001
+  runAsGroup: 10001
+  runAsNonRoot: true
+  fsGroup: 10001
+
+# why: liveness tells kubelet the container is alive; readiness tells it the app
+# has finished Flyway migration and is ready to serve traffic.
+livenessProbe:
+  httpGet:
+    path: /actuator/health/liveness
+    port: 8080
+  initialDelaySeconds: 30
+  periodSeconds: 10
+  failureThreshold: 3
+readinessProbe:
+  httpGet:
+    path: /actuator/health/readiness
+    port: 8080
+  initialDelaySeconds: 10
+  periodSeconds: 5
+  failureThreshold: 3
+
+ingress:
+  enabled: true
+  className: traefik
+  # why: overridden per-environment by GitHub Actions (payments.staging.local / payments.local).
+  host: payments.local
+  path: /
+  pathType: Prefix
+  tls: []
+  # why: TLS is terminated by the infrastructure Nginx in phase 3; the chart
+  # keeps ingress TLS optional so the same chart works in staging and prod.
+
+# why: environment-specific configuration. DB_PASSWORD is secret and lives in
+# the Secret template; everything else is a ConfigMap.
+env:
+  DB_HOST: payment-api-postgres
+  DB_PORT: "5432"
+  DB_NAME: payments
+  DB_USER: payments
+  # why: DB_PASSWORD is intentionally absent here; it is injected from a
+  # Kubernetes Secret and never committed to this repository.
+  SERVER_PORT: "8080"
+  SPRING_PROFILES_ACTIVE: staging

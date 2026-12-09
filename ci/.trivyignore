@@ -1,0 +1,8 @@
+# why: trivy fails the pipeline on CRITICAL image findings (docs/contracts.md
+# section 7). This file documents every accepted exception; each line is a regex
+# matched against a vulnerability, so an uncommented line would silently let a
+# CVE through and is therefore forbidden without a code review.
+#
+# Lab policy: zero tolerated CRITICAL CVEs. If trivy reports one, patch the
+# base image (eclipse-temurin:21-jre) and re-run the pipeline before deploying.
+# No accepted-exception patterns are defined below on purpose.

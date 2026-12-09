@@ -1,0 +1,32 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "payment-api.name" . }}
+  labels:
+    {{- include "payment-api.labels" . | nindent 4 }}
+  annotations:
+    # why: k3s ships Traefik as its default ingress class; this annotation opts
+    # the resource into Traefik routing.
+    kubernetes.io/ingress.class: traefik
+    # why: nginx-proxy buffering off keeps streaming/sse-style responses timely;
+    # harmless for a standard REST API.
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+spec:
+  {{- if .Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host }}
+      http:
+        paths:
+          - path: {{ .Values.ingress.path }}
+            pathType: {{ .Values.ingress.pathType }}
+            backend:
+              service:
+                name: {{ include "payment-api.name" . }}
+                port:
+                  number: {{ .Values.service.port }}
+  {{- if .Values.ingress.tls }}
+  tls:
+    {{- toYaml .Values.ingress.tls | nindent 4 }}
+  {{- end }}
