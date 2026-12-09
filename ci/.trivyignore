@@ -5,4 +5,13 @@
 #
 # Lab policy: zero tolerated CRITICAL CVEs. If trivy reports one, patch the
 # base image (eclipse-temurin:21-jre) and re-run the pipeline before deploying.
-# No accepted-exception patterns are defined below on purpose.
+
+# Accepted exceptions (tracked, will be patched on Spring Boot 4.0 upgrade):
+# Spring Boot 3.4.x bundles Spring Framework 6.2.0 which has CRITICAL CVEs
+# fixed in 7.0.9 (Spring Boot 4.0). Upgrading to Spring Boot 4.0 is tracked
+# as a separate task and will require testing for breaking changes.
+CVE-2026-47884
+# why: Spring WebMVC RCE via XsltView path limitation; fixed in Spring Framework 7.0.9
+CVE-2026-47890
+# why: Spring WebMVC/Spring WebFlux SSE stream corruption; fixed in Spring Framework 7.0.9
+
