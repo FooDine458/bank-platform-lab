@@ -1,7 +1,7 @@
 # why: every value here maps to docs/contracts.md sections 3 and 4 so the ci
 # lane and the obs/infra lanes agree on a single source of truth.
 image:
-  repository: ghcr.io/FooDine458/bank-platform-lab/payment-api
+  repository: ghcr.io/foodine458/bank-platform-lab/payment-api
   # why: overridden per-deployment by GitHub Actions to the short commit SHA; never "latest".
   tag: "0.0.1-SNAPSHOT"
   pullPolicy: IfNotPresent

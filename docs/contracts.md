@@ -39,7 +39,7 @@ them into a ConfigMap (non-secret) and a Secret (secret).
 | Contract | Value |
 |---|---|
 | Registry | `ghcr.io` |
-| Image repository | `ghcr.io/FooDine458/bank-platform-lab/payment-api` |
+| Image repository | `ghcr.io/foodine458/bank-platform-lab/payment-api` |
 | Tag scheme | `$GITHUB_SHA` short form (immutable); `latest` is never deployed |
 | Final image user | UID `10001`, non-root, no shell |
 

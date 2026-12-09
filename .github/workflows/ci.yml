@@ -13,7 +13,9 @@ permissions:
 
 env:
   # why: all image names come from docs/contracts.md section 3.
-  IMAGE_REPO: ghcr.io/${{ github.repository_owner }}/bank-platform-lab/payment-api
+  # toLower() because Docker tags must be lowercase; GitHub usernames may
+  # contain uppercase letters.
+  IMAGE_REPO: ghcr.io/${{ toLower(github.repository_owner) }}/bank-platform-lab/payment-api
 
 jobs:
   # why: compiles the application once and stores the jar as a workflow artifact
