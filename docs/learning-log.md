@@ -245,6 +245,97 @@ is not there. A caller (or an API gateway, or a load balancer) retries on 5xx an
 gives up on 4xx, so returning 500 for a mistyped account number turns a client
 mistake into an incident-shaped signal — and it hides real 500s behind noise.
 
+### The double spend (found by testing the running app, 10 Dec 2026)
+
+**Bug story: history said one transfer, the balance said two.**
+**Symptom:** posting the same `reference` twice returned `201 COMPLETED` both
+times. `KHQR-0001` went 482.50 → 479.50: two debits of 1.00 for what should have
+been one transfer, while the `transaction` table held a single row — its
+`reference` column is the primary key, so a second row was impossible.
+**Cause:** `Transaction` has `@Id` but no `@Version`. Spring Data's `save()`
+decides whether an entity is new by looking for a version property first and
+falling back to the id — with no version, a non-null id means "already
+persisted", so `save()` issued a **merge**: a `SELECT` followed by an `UPDATE`
+of the row that already existed. An UPDATE cannot violate a primary key, so the
+database never objected, the debit committed, and the audit row was quietly
+rewritten instead of duplicated. The money moved; the evidence did not.
+**Fix:** two layers. `existsById(reference)` runs before any lock or balance
+change and throws `DuplicateReferenceException` (409), which covers the normal
+case — a retry, a copied request. The audit row is written with
+`EntityManager.persist()` instead of `save()`, which always INSERTs, so a
+concurrent duplicate that slips past the check hits the primary key, throws
+`DataIntegrityViolationException`, rolls the whole transfer back and is mapped
+to 409 as well. No money moves without a row, and no row exists without money
+moving.
+**Lesson:** "the database has a primary key" is not a guarantee if the ORM
+chooses `UPDATE`. The constraint only protects the code paths that actually
+exercise it — and the unit tests could not see this either, because they mocked
+the repository.
+
+**Bug story: every business rejection was a 500.**
+**Symptom:** overdraft, zero amount, negative amount, missing reference, missing
+accounts — all `500 Internal Server Error`.
+**Cause:** `TransferValidationException` and `InsufficientFundsException` both
+extend `RuntimeException` and had no `@ExceptionHandler`, so Spring fell through
+to its default error handling. The server was reporting itself as broken for
+perfectly normal "no" answers.
+**Fix:** `TransferValidationException` → 400 (the input is wrong),
+`InsufficientFundsException` and `DuplicateReferenceException` → 409 (the input
+is fine but conflicts with state the caller does not control), plus a
+`DataIntegrityViolationException` backstop → 409.
+**Lesson:** a payments API's error contract is part of its design. 400, 404 and
+409 tell a caller to fix the request, look it up, or try later; 500 tells
+everyone to wake up.
+
+**Lesson from a false alarm:** one test batch, run while `helm upgrade` was
+mid-rollout, returned a bare `400 Bad Request` for every single request —
+including ones that had worked seconds earlier. The same batch a minute later,
+after the rollout finished, was all green. The mechanism was never pinned down
+(probably traefik re-resolving endpoints while the Service churned), but the
+habit it taught is permanent: **re-run a batch of failures before treating them
+as findings, and do not test during a deploy.**
+
+**Bug story: the landing page failed because of a semicolon in the CSS.**
+**Symptom:** `GET /` returned a bare `400 Bad Request` with the body
+`Conversion = ';'` — for every client, every `Accept` header.
+**Cause:** the page's HTML was assembled with `String.formatted()`. The CSS
+contains `width: 100%;`, and `formatted()` parses `%` followed by `;` as a
+format conversion specifier, so Java threw
+`UnknownFormatConversionException("Conversion = ';'")`. My own
+`IllegalArgumentException` handler then dutifully turned it into a 400 — the
+error mapping was correct, the error was mine.
+**Fix:** no format string at all: the HTML keeps a `{{ROWS}}` placeholder and
+the controller substitutes the rows with `replace()`. A placeholder has no
+syntax to misparse.
+**Lesson:** `.formatted()` / `String.format` is a *parser*, and it parses the
+whole string — CSS, HTML entities, percent signs and all. When only one piece
+varies, substitute the piece, not the document. The integration test
+(`GET /` → 200, `text/html`, both account numbers present) is what caught it;
+the unit tests could not, because no unit test had ever rendered the page.
+
+**Q: Why does `GET /` return 406 to a client that asks for JSON?**
+**A:** The mapping declares `produces = text/html`, so a client sending only
+`Accept: application/json` gets `406 Not Acceptable` — the resource exists but
+cannot be represented in the format the client will accept. That is correct
+behaviour for a browser page served by an API: it tells an API client to stop
+asking the HTML route for JSON instead of handing it a page it cannot parse.
+
+**Q: Why is `reference` the primary key of the audit table?**
+**A:** It is the identifier the client already has, so it makes a transfer
+traceable end to end and turns "did this go through?" into a lookup instead of a
+guess. The cost is that it must be unique — which is exactly why reusing one has
+to fail loudly rather than be merged into the row that is already there.
+
+**Q: What is idempotency, and is this endpoint idempotent?**
+**A:** An operation is idempotent if doing it twice has the same effect as doing
+it once. A payment API needs this because clients retry after timeouts and
+cannot know whether the first attempt landed. This endpoint is now *safe to
+retry* — the second attempt returns 409 and moves nothing — but strictly it is
+not idempotent, because a retry of a completed transfer returns a conflict
+rather than the original result. Returning the original `201` for a repeated
+reference is the usual next step, and it needs the audit row to carry the
+response, not just the money movement.
+
 ## Phase 2: Monitoring and incident drills
 
 <!-- entries appended as obs tasks finish -->
