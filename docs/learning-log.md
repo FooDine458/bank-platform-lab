@@ -110,6 +110,37 @@ job output. Recomputing a pure, deterministic value from `GITHUB_REPOSITORY` in
 each job is simpler and cannot drift, as long as all three use the identical
 construction.
 
+**Bug story: the container started and died instantly.**
+**Symptom:** the pod sat in `CrashLoopBackOff` with `Error: Unable to access
+jarfile /app.jar`, while `kubectl get pods` showed the image had pulled fine.
+**Cause:** `WORKDIR /app` followed by `COPY ... app.jar` puts the jar at
+`/app/app.jar`, but `ENTRYPOINT ["java", "-jar", "/app.jar"]` pointed at the
+filesystem root. The build never failed because a wrong path is not an error at
+build time — and no job in the pipeline had ever started the container, so
+nothing was in a position to notice.
+**Fix:** made the `ENTRYPOINT` path absolute and added `RUN test -f /app/app.jar`
+right after the `COPY`, so a missing jar now fails `docker build` (the `build`
+job) instead of failing a deploy. Verified with `docker run --rm --entrypoint sh
+payment-api:local -c "ls -la /app/app.jar"` before importing the image into k3s.
+
+**Q: Why did Trivy, SonarQube and the unit tests all pass on an image that
+cannot run?**
+**A:** Each checks a different property. The tests exercise code on the JVM,
+SonarQube reads source for maintainability, Trivy looks for known CVEs — none of
+them executes the container. A pipeline is only as good as the questions it asks,
+so the fix was two-fold: an assertion inside the Dockerfile for the invariant that
+matters (`/app/app.jar` exists), and a smoke test that actually runs the image.
+That is the real lesson: green pipeline ≠ working software.
+
+**Q: Why do only the deploy jobs run on a self-hosted runner?**
+**A:** The cluster is a k3s node inside Docker on this laptop, reachable only
+from this machine; a GitHub-hosted runner lives in Microsoft's datacentre and
+would dial `localhost` of a machine that is not its own. Build, test, scan and
+push need nothing but a JDK and Docker, so they stay on GitHub-hosted runners
+where they are reproducible and cost minutes instead of leaving a daemon running
+on my laptop. Only the jobs that must touch the cluster move to `runs-on:
+self-hosted` — and once Phase 3 provisions a VM, they move back.
+
 ## Phase 2: Monitoring and incident drills
 
 <!-- entries appended as obs tasks finish -->
