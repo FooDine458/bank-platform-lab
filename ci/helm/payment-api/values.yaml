@@ -8,6 +8,12 @@ image:
 
 replicaCount: 1
 
+# why: the GHCR image is private, so each pod needs the docker-registry Secret
+# that CI creates in the namespace (`ghcr-pull`, from the masked GHCR_PULL_TOKEN
+# secret). CI passes it with --set imagePullSecrets[0].name=ghcr-pull; the empty
+# default keeps `helm lint` and local dry-runs valid without a cluster.
+imagePullSecrets: []
+
 nameOverride: ""
 fullnameOverride: ""
 
