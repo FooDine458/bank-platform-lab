@@ -13,8 +13,9 @@ is the single source of truth, and changing it needs human approval because it
 affects every lane at once.
 
 **Q: Why is the production deploy a manual GitHub Actions job?**
-**A:** Banks separate "build it" from "release it". A manual environment gate in
-GitHub Actions is the change-management gate: the artifact is already built and
+**A:** Banks separate "build it" from "release it". A manually triggered job —
+`workflow_dispatch` in this repo, because environment reviewers need a paid
+GitHub plan — is the change-management gate: the artifact is already built and
 scanned, but a human decides when it reaches customers. It also gives the
 pipeline a natural rollback point.
 
@@ -68,12 +69,18 @@ secret at deploy time, and nothing secret is ever committed to the repository.
 The app reads both through environment variables, so the code doesn't know or care
 which is which.
 
-**Q: Why is `deploy-prod` a manual environment gate in GitHub Actions?**
-**A:** It is the change-management gate. The image is already built, scanned by
-Trivy and pushed with an immutable short-SHA tag, but a human must approve the
-`production` environment in GitHub before it reaches production. That separates
-"build it" from "release it" and gives the pipeline a natural rollback point:
-if staging looks bad, production simply isn't promoted.
+**Q: Why is `deploy-prod` a separate workflow instead of a job in `ci.yml`?**
+**A:** It is the change-management gate, and the gate has to be real. The first
+design put it in `ci.yml` behind `environment: production`, but GitHub only
+allows required reviewers on environments on a paid plan — the API answered
+`422: billing plan does not support the required reviewers protection rule`, so
+on the free plan that job would have run automatically on every push while the
+README claimed a human approved it. `workflow_dispatch` costs nothing and cannot
+be triggered by a push: someone has to open the Actions tab and press **Run
+workflow**. The job still declares `environment: production` so every deployment
+is recorded there, and adding reviewers later needs no change. It also rebuilds
+nothing — the tag is the commit CI already built, tested and scanned, so the gate
+promotes an artifact instead of producing a new one.
 
 **Q: Why is `IMAGE_REPO` computed in a `run` step instead of in the workflow
 `env:` block?**

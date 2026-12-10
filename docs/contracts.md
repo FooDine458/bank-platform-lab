@@ -85,8 +85,9 @@ them into a ConfigMap (non-secret) and a Secret (secret).
 
 | Contract | Value |
 |---|---|
-| Stages (in order) | `build → test → sonar → trivy → push → deploy-staging → deploy-prod` |
+| Stages (in order) | `ci.yml`: `build → test → sonar → trivy → push → deploy-staging`; then `deploy-prod.yml`: `deploy-prod` |
 | Trivy failure policy | fail on `CRITICAL` only |
 | Staging deploy | automatic on `main` |
-| Production deploy | manual environment gate (change-management) |
+| Production deploy | manual trigger (`workflow_dispatch`) on the `production` environment |
+| Deploy runner | deploy jobs run on the self-hosted runner; build/test/sonar/trivy/push on GitHub-hosted runners |
 | Secrets source | masked/protected GitHub Actions secrets only |

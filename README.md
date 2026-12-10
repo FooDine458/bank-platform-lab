@@ -89,18 +89,32 @@ curl -s -X POST localhost:8080/api/v1/transfers \
 
 ## Pipeline
 
-`build → test → sonar → trivy → push → deploy-staging → deploy-prod`
+```
+ci.yml:        build → test → sonar → trivy → push → deploy-staging
+deploy-prod.yml:                      deploy-prod   (manual, workflow_dispatch)
+```
 
 - **build/test** compile the service and run the transfer unit tests.
 - **sonar** publishes quality results; it does not fail the build in this lab.
 - **trivy** fails on `CRITICAL` image findings. The ignore file documents every
   accepted exception.
-- **push** stores an immutable `$GITHUB_SHA` short tag.
-- **deploy-staging** is automatic on `main`.
-- **deploy-prod** is manual and protected: the change-management step.
+- **push** stores an immutable short-`$GITHUB_SHA` tag (contracts section 3).
+- **deploy-staging** is automatic on `main`; it provisions PostgreSQL, creates the
+  Kubernetes Secrets from masked GitHub secrets and then runs `helm upgrade`.
+- **deploy-prod** is a separate workflow nobody can trigger by pushing: a human
+  must press **Run workflow** in the Actions tab, and it promotes the image CI
+  already built for that commit. That is the change-management step. (GitHub only
+  allows required reviewers on environments on a paid plan, so `workflow_dispatch`
+  is the gate this lab can enforce for free; the `production` environment still
+  records every deployment in the audit trail.)
 
-Configuration lives in `docs/contracts.md`. Database credentials are masked
-GitHub Actions secrets and a Kubernetes Secret, never files in this repository.
+Build, test, scan and push run on GitHub-hosted runners. The two deploy jobs run
+on a **self-hosted runner** on the lab machine, because the k3s cluster lives
+inside Docker on that machine and a hosted runner cannot reach it.
+
+Configuration lives in `docs/contracts.md`. Database credentials and the registry
+pull token are masked GitHub Actions secrets, materialised as Kubernetes Secrets
+at deploy time — never files in this repository.
 
 ## Operations
 
