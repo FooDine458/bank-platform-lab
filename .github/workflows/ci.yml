@@ -139,9 +139,13 @@ jobs:
 
   # why: automatic deploy to staging on every push to main; the change-management
   # step is the manual production gate below.
+  # why: self-hosted, unlike every job above it. The cluster is the k3s node on
+  # this lab machine (phase 3 moves it to a Terraform VM), and a GitHub-hosted
+  # runner cannot reach a cluster behind this laptop's NAT. Build/test/scan/push
+  # stay on GitHub-hosted runners because they need nothing but Docker and JDK.
   deploy-staging:
     needs: push
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     if: github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v5
@@ -156,29 +160,77 @@ jobs:
         uses: azure/setup-helm@v4
         with:
           version: 'v3.16.3'
+      - name: Set up kubectl
+        # why: pinned to the cluster's Kubernetes minor version (k3s v1.35) so
+        # the manifest is applied by a client the server supports.
+        uses: azure/setup-kubectl@v4
+        with:
+          version: 'v1.35.5'
       - name: Write kubeconfig
-        # why: kubeconfig comes from a masked GitHub secret, never a file in the repo.
-        # It must be written before the helm step that reads it.
-        run: echo "${{ secrets.KUBECONFIG_STAGING }}" > "$RUNNER_TEMP/kubeconfig"
+        # why: kubeconfig comes from a masked GitHub secret, never a file in the
+        # repo. It is passed through the environment instead of being pasted into
+        # the script body because a multi-line YAML value inside shell source
+        # breaks quoting. An unset secret fails here with a named error rather
+        # than letting helm fall back to localhost:8080 with "connection refused".
+        env:
+          KUBECONFIG_YAML: ${{ secrets.KUBECONFIG_STAGING }}
+        run: |
+          if [ -z "$KUBECONFIG_YAML" ]; then
+            echo "::error::KUBECONFIG_STAGING secret is not set; register the cluster first."
+            exit 1
+          fi
+          printf '%s' "$KUBECONFIG_YAML" > "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+      - name: Create namespace
+        # why: the database manifest is applied before the helm release that
+        # would otherwise create this namespace, so it has to exist first.
+        env:
+          NAMESPACE: payments-staging
+        run: kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+      - name: Create database credentials
+        # why: postgres is installed with kubectl and the app with helm, so each
+        # tool owns its own Kubernetes Secret; both are filled from the single
+        # masked GitHub secret DB_PASSWORD. That keeps exactly one source of
+        # truth and no password anywhere in the repository.
+        env:
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          NAMESPACE: payments-staging
+        run: |
+          if [ -z "$DB_PASSWORD" ]; then
+            echo "::error::DB_PASSWORD secret is not set."
+            exit 1
+          fi
+          kubectl create secret generic payment-api-postgres-secret \
+            --from-literal=POSTGRES_PASSWORD="$DB_PASSWORD" \
+            --dry-run=client -o yaml | kubectl apply -n "$NAMESPACE" -f -
+      - name: Provision PostgreSQL
+        # why: the app's readiness probe needs a reachable database, so the
+        # database must be rolled out before helm waits on the app pods.
+        env:
+          NAMESPACE: payments-staging
+        run: |
+          kubectl apply -n "$NAMESPACE" -f ci/manifests/postgres.yaml
+          kubectl rollout status -n "$NAMESPACE" deployment/payment-api-postgres --timeout=180s
       - name: Deploy to staging
+        env:
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
         run: |
           helm upgrade --install payment-api ci/helm/payment-api \
             -n payments-staging --create-namespace \
             -f ci/helm/payment-api/values.yaml \
             --set "image.repository=$IMAGE_REPO" \
             --set "image.tag=$IMAGE_TAG" \
+            --set "env.DB_PASSWORD=$DB_PASSWORD" \
             --set ingress.host=payments.staging.local \
             --set replicaCount=1 \
-            --wait
-        env:
-          KUBECONFIG: ${{ runner.temp }}/kubeconfig
+            --wait --timeout 5m
 
   # why: manual ("change-management") gate. A human must approve the GitHub
   # "production" environment before anything reaches production; the artifact is
   # already built and scanned by the time the gate opens.
   deploy-prod:
     needs: push
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     environment: production
     if: github.ref == 'refs/heads/main'
     steps:
@@ -194,17 +246,55 @@ jobs:
         uses: azure/setup-helm@v4
         with:
           version: 'v3.16.3'
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: 'v1.35.5'
       - name: Write kubeconfig
-        run: echo "${{ secrets.KUBECONFIG_PROD }}" > "$RUNNER_TEMP/kubeconfig"
+        # why: identical mechanism to staging, different masked secret, so the
+        # two environments can be pointed at different clusters later without
+        # touching the workflow.
+        env:
+          KUBECONFIG_YAML: ${{ secrets.KUBECONFIG_PROD }}
+        run: |
+          if [ -z "$KUBECONFIG_YAML" ]; then
+            echo "::error::KUBECONFIG_PROD secret is not set; register the cluster first."
+            exit 1
+          fi
+          printf '%s' "$KUBECONFIG_YAML" > "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+      - name: Create namespace
+        env:
+          NAMESPACE: payments-prod
+        run: kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+      - name: Create database credentials
+        env:
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          NAMESPACE: payments-prod
+        run: |
+          if [ -z "$DB_PASSWORD" ]; then
+            echo "::error::DB_PASSWORD secret is not set."
+            exit 1
+          fi
+          kubectl create secret generic payment-api-postgres-secret \
+            --from-literal=POSTGRES_PASSWORD="$DB_PASSWORD" \
+            --dry-run=client -o yaml | kubectl apply -n "$NAMESPACE" -f -
+      - name: Provision PostgreSQL
+        env:
+          NAMESPACE: payments-prod
+        run: |
+          kubectl apply -n "$NAMESPACE" -f ci/manifests/postgres.yaml
+          kubectl rollout status -n "$NAMESPACE" deployment/payment-api-postgres --timeout=180s
       - name: Deploy to production
+        env:
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
         run: |
           helm upgrade --install payment-api ci/helm/payment-api \
             -n payments-prod --create-namespace \
             -f ci/helm/payment-api/values.yaml \
             --set "image.repository=$IMAGE_REPO" \
             --set "image.tag=$IMAGE_TAG" \
+            --set "env.DB_PASSWORD=$DB_PASSWORD" \
             --set ingress.host=payments.local \
             --set replicaCount=2 \
-            --wait
-        env:
-          KUBECONFIG: ${{ runner.temp }}/kubeconfig
+            --wait --timeout 5m

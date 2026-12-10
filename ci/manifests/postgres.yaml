@@ -1,0 +1,140 @@
+# why: PostgreSQL for the lab cluster. docs/contracts.md section 2 fixes DB_HOST
+# as `payment-api-postgres`, so the Service must carry exactly that name or the
+# app cannot resolve its database. The database is deliberately NOT a subchart of
+# the app chart: the app chart stays a pure deployment artifact and the database
+# is provisioned separately, which is how a bank's managed database relates to
+# the service that uses it.
+#
+# why: there is no password anywhere in this file. CI creates the
+# `payment-api-postgres-secret` Secret from the masked GitHub secret DB_PASSWORD
+# before applying this manifest, so nothing secret is ever committed
+# (AGENTS.md section 5).
+#
+# why: applied twice, once per namespace (payments-staging, payments-prod), with
+# `kubectl apply -n <namespace>`. No namespace is pinned here so one file serves
+# both environments and the two environments cannot drift apart.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-api-postgres
+  labels:
+    app.kubernetes.io/name: payment-api-postgres
+    app.kubernetes.io/part-of: bank-platform-lab
+spec:
+  replicas: 1
+  # why: the PVC is ReadWriteOnce, so a rolling update could briefly run two
+  # postgres pods that both want the volume. Recreate guarantees one writer.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: payment-api-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: payment-api-postgres
+    spec:
+      securityContext:
+        # why: the official postgres image runs as uid/gid 999; fsGroup chowns
+        # the mounted volume to that group so a non-root process can write it.
+        fsGroup: 999
+        # why: starting as root made the entrypoint run `chown`/`chmod`, which
+        # then failed because all capabilities are dropped below. Running as the
+        # image's own postgres uid skips that root-only branch entirely.
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+      containers:
+        - name: postgres
+          image: postgres:16
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5432
+              name: postgres
+          env:
+            - name: POSTGRES_DB
+              # why: matches DB_NAME in docs/contracts.md section 2.
+              value: "payments"
+            - name: POSTGRES_USER
+              # why: matches DB_USER in docs/contracts.md section 2.
+              value: "payments"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: payment-api-postgres-secret
+                  key: POSTGRES_PASSWORD
+            # why: PGDATA is moved into a subdirectory of the mount because the
+            # kubelet volume can contain a lost+found directory, which postgres
+            # refuses to initialise over.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          # why: same shape as the app's resources in docs/contracts.md section 4
+          # so one runaway database cannot starve the 16 GB dev laptop.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          # why: pg_isready answers "can a client authenticate", which is the
+          # condition the app's readiness probe actually depends on.
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "payments", "-d", "payments"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "payments", "-d", "payments"]
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              # why: postgres needs no Linux capabilities at all; dropping ALL
+              # keeps the database pod as inert as the app pod.
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: payment-api-postgres-data
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: payment-api-postgres-data
+  labels:
+    app.kubernetes.io/name: payment-api-postgres
+    app.kubernetes.io/part-of: bank-platform-lab
+spec:
+  # why: single-replica database, so the cheapest access mode is enough; k3s
+  # provisions it from the local-path provisioner automatically.
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-api-postgres
+  labels:
+    app.kubernetes.io/name: payment-api-postgres
+    app.kubernetes.io/part-of: bank-platform-lab
+spec:
+  type: ClusterIP
+  # why: the app reaches the database only through this Service DNS name, which
+  # is the contract value for DB_HOST.
+  selector:
+    app.kubernetes.io/name: payment-api-postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
