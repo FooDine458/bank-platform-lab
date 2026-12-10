@@ -5,6 +5,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -176,6 +177,24 @@ class PaymentApiIntegrationTest {
         assertThat(balance("KHQR-0002")).isEqualByComparingTo(fromBefore);
         assertThat(balance("KHQR-0001")).isEqualByComparingTo(toBefore);
         assertThat(historyCount("KHQR-0002", "IT-OD")).isZero();
+    }
+
+    @Test
+    void rootPageRendersTheLiveAccounts() {
+        // why: opening http://localhost:8080/ in a browser used to return
+        // Spring's Whitelabel 404 — a dead end that looks like a broken service
+        // in a demo. The page must be HTML and must show real database state.
+        ResponseEntity<String> response = rest.getForEntity("/", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().getContentType())
+                .isNotNull()
+                .matches(type -> type.isCompatibleWith(MediaType.TEXT_HTML));
+        assertThat(response.getBody())
+                .contains("KHQR-0001")
+                .contains("KHQR-0002")
+                .contains("/actuator/prometheus")
+                .contains("/api/v1/transfers");
     }
 
     @Test
