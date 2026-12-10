@@ -26,6 +26,12 @@ public class Transaction {
     @Column(name = "status")
     private String status;
 
+    // why: the column is filled by the database (DEFAULT CURRENT_TIMESTAMP in
+    // V1__create_tables.sql), so JPA must never include it in the INSERT — hence
+    // insertable = false. It is read back only to render the history endpoint.
+    @Column(name = "created_at", insertable = false, updatable = false)
+    private java.time.LocalDateTime createdAt;
+
     public Transaction() {
     }
 
@@ -61,5 +67,9 @@ public class Transaction {
 
     public String getStatus() {
         return status;
+    }
+
+    public java.time.LocalDateTime getCreatedAt() {
+        return createdAt;
     }
 }
