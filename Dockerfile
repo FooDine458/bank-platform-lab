@@ -19,8 +19,15 @@ RUN groupadd -g 10001 paymentapi \
 WORKDIR /app
 # why: copy only the fat jar; no source, no build tools, no package manager in the final image.
 COPY --from=build /build/app/target/payment-api-0.0.1-SNAPSHOT.jar app.jar
+# why: a build-time assertion that the jar exists where ENTRYPOINT expects it.
+# Without it, a wrong path only shows up as a crash loop once the container
+# starts — long after the pipeline reported a successful build.
+RUN test -f /app/app.jar
 USER 10001
 # why: the app listens on 8080 (SERVER_PORT) and kubelet probes it directly.
 EXPOSE 8080
 ENV SERVER_PORT=8080
-ENTRYPOINT ["java", "-jar", "/app.jar"]
+# why: the absolute path matters. The COPY above is relative to WORKDIR (/app),
+# so the jar lands at /app/app.jar; referencing /app.jar here made every
+# container die with "Unable to access jarfile /app.jar" the moment it started.
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]
