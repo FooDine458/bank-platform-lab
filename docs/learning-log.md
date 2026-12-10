@@ -173,6 +173,78 @@ pipeline rebuilt Maven and the emulated ARM64 half from zero. The cache makes th
 expensive layers survive between runs, which is the same idea as a local Docker
 layer cache, just shared through GitHub's cache backend.
 
+## App lane: the read path (10 Dec 2026)
+
+**Bug story: two broken endpoints and no test to notice.**
+**Symptom:** `GET /api/v1/accounts/{n}/balance` and `.../transactions` returned
+500 with `InvalidDataAccessApiUsageException: Query requires transaction be in
+progress`. `GET .../transactions` also never contained any transactions.
+**Cause:** `AccountController` called `findByAccountNumberForUpdate()`, which
+carries `@Lock(PESSIMISTIC_WRITE)`, with no transaction around it —
+`spring.jpa.open-in-view=false`, so there is no implicit transaction on the
+request thread. The lock was wrong for a read anyway: it would have made every
+balance check queue behind every transfer on the same row. Separately, the
+entity never mapped `created_at`, and no repository method selected history, so
+the "history" endpoint could only echo the balance.
+**Fix:** reads use `findById()`; the pessimistic lock stays in `TransferService`,
+where money actually moves. `TransactionRepository.findHistory` returns both
+directions (`from_account = x OR to_account = x`) newest first, and
+`ApiExceptionHandler` maps `AccountNotFoundException` to 404 — it previously had
+no handler, so an unknown account was a 500 instead of a 404.
+**Lesson:** the unit tests mocked the repository, so a controller wired to the
+wrong query method passed every one of them. The new
+`PaymentApiIntegrationTest` boots the real Spring context against a real
+PostgreSQL container and calls the endpoints over HTTP — exactly the requests
+that were failing.
+
+**Bug story: Testcontainers could not talk to Docker, twice.**
+**Symptom 1:** `Could not find a valid Docker environment`. The strategy log
+named it: `client version 1.32 is too old. Minimum supported API version is
+1.40` (Colima runs Docker 29) and `NoSuchFileException (/var/run/docker.sock)`
+because the socket is at `~/.colima/default/docker.sock`, which the `docker`
+CLI finds through its context but the Java client does not.
+**Fix 1:** `DOCKER_HOST` for the shell, and `src/test/resources/docker-java.properties`
+with `api.version=1.40` — docker-java reads that file from the classpath root
+and lets system properties override it. API 1.40 is accepted by every Docker
+from 18.09 to 29.x, so GitHub-hosted runners are unaffected.
+**Symptom 2:** `error while creating mount source path
+'/Users/macbook/.colima/default/docker.sock': mkdir ... operation not
+supported`. Testcontainers' `ryuk` cleanup container bind-mounts the Docker
+socket, and the bind source is resolved **inside the daemon's filesystem** —
+which for Colima is a VM. The path exists on the shared home mount, but that
+mount cannot serve socket files, so the daemon tried to `mkdir` it instead.
+Regular files mounted fine; only sockets failed.
+**Fix 2:** `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/run/docker.sock`, set through
+surefire's `environmentVariables` so nobody has to remember it. `/run/docker.sock`
+is dockerd's own socket inside the VM, and on Linux `/var/run` is a symlink to
+`/run`, so the same path exists on GitHub-hosted runners. Testcontainers still
+presents it to ryuk at `/var/run/docker.sock` inside the container.
+
+**Q: Why is a balance read not allowed to take a `PESSIMISTIC_WRITE` lock?**
+**A:** A lock is a shared resource: while one transaction holds it, every other
+transaction touching that row waits. Transfers need that — two accounts, two
+locks, no lost updates — but a read-only balance check would then block behind
+transfers and behind other reads for no benefit, and here it did not even have a
+transaction to hold the lock in, so the query failed outright. Locks belong to
+the write path, in `TransferService`, where the invariant "balances never go
+negative" is actually enforced.
+
+**Q: What is the difference between a unit test and an integration test, and why
+did this repo need both?**
+**A:** The Mockito unit tests replace the repository with a fake, so they verify
+the service's logic quickly and without infrastructure — but they cannot detect
+that the controller asked the repository for a query that needs a transaction.
+The integration test starts the real Spring context against a real PostgreSQL
+container and calls the HTTP endpoints, which is how it caught the 500s. Unit
+tests answer "is the logic right", integration tests answer "does the wiring
+work"; this bug was pure wiring.
+
+**Q: Why does an unknown account have to be 404 and not 500?**
+**A:** 500 means the server broke; 404 means the client asked for something that
+is not there. A caller (or an API gateway, or a load balancer) retries on 5xx and
+gives up on 4xx, so returning 500 for a mistyped account number turns a client
+mistake into an incident-shaped signal — and it hides real 500s behind noise.
+
 ## Phase 2: Monitoring and incident drills
 
 <!-- entries appended as obs tasks finish -->
