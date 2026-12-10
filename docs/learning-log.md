@@ -148,6 +148,31 @@ where they are reproducible and cost minutes instead of leaving a daemon running
 on my laptop. Only the jobs that must touch the cluster move to `runs-on:
 self-hosted` — and once Phase 3 provisions a VM, they move back.
 
+**Bug story: the pull secret worked and the pull still failed.**
+**Symptom:** `deploy-staging` timed out in `helm --wait`, and the pod event said
+`Failed to pull image ...: no match for platform in manifest: not found`.
+**Cause:** `docker/build-push-action` on a GitHub-hosted x86 runner published an
+`amd64`-only image, while the lab k3s node runs on Apple Silicon (`arm64`).
+containerd asks for the image in its own platform, finds no match in the manifest
+list and refuses — so the error looks like an authentication problem but has
+nothing to do with the `ghcr-pull` Secret that had just been created
+successfully one step earlier.
+**Fix:** `platforms: linux/amd64,linux/arm64` plus `docker/setup-qemu-action`,
+because the two clusters differ: this laptop's k3s is ARM64 and the Phase 3 AWS
+VMs are x86_64, so a single-platform image would break one of them by design. The
+Maven layer is now built twice (once emulated), so `cache-from/cache-to: type=gha`
+keeps it warm between runs.
+**Lesson:** read the *first* error in the chain. `ImagePullBackOff` is a symptom
+with many causes; the event line underneath it named the real one.
+
+**Q: Why does the pipeline need a GitHub Actions cache for the image build?**
+**A:** The Dockerfile copies `pom.xml` and runs `dependency:go-offline` before the
+source, so dependency resolution is meant to be cached — but a GitHub-hosted
+runner is thrown away after every run, and without `cache-from: type=gha` each
+pipeline rebuilt Maven and the emulated ARM64 half from zero. The cache makes the
+expensive layers survive between runs, which is the same idea as a local Docker
+layer cache, just shared through GitHub's cache backend.
+
 ## Phase 2: Monitoring and incident drills
 
 <!-- entries appended as obs tasks finish -->
