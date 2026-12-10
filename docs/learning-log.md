@@ -75,6 +75,41 @@ Trivy and pushed with an immutable short-SHA tag, but a human must approve the
 "build it" from "release it" and gives the pipeline a natural rollback point:
 if staging looks bad, production simply isn't promoted.
 
+**Q: Why is `IMAGE_REPO` computed in a `run` step instead of in the workflow
+`env:` block?**
+**A:** Because GitHub Actions expression functions are only `contains`,
+`startsWith`, `endsWith`, `format`, `join`, `toJSON`, `fromJSON` and
+`hashFiles` — there is no `toLower()`. Docker and ghcr.io require lowercase
+image names, and a GitHub owner like `FooDine458` is mixed case, so the
+lowercasing has to happen in the shell: `tr '[:upper:]' '[:lower:]'` writes the
+result to `$GITHUB_ENV`, and later steps in the same job read it back as
+`env.IMAGE_REPO`.
+
+**Bug story: the workflow never started.**
+**Symptom:** pushing to `main` produced no runs at all, only a workflow parse
+error pointing at line 18: `undefined function "toLower"`.
+**Cause:** the image name was declared once in the global `env:` using
+`${{ toLower(github.repository_owner) }}`. Workflow files are parsed and their
+expressions validated before any job is scheduled, so one unknown function
+kills the entire pipeline — no job ran, which is why the failure looked like
+"nothing happened" instead of a red job.
+**Fix:** keep only the constants (`IMAGE_REGISTRY`, `APP_NAME`) in `env:` and
+build `IMAGE_REPO` per job with `tr`, then `docker run --rm -v "$PWD":/repo
+rhysd/actionlint:latest` to prove it: the committed file fails with
+`undefined function "toLower"`, the fixed file exits 0. The simulated command
+prints `ghcr.io/foodine458/bank-platform-lab/payment-api`, exactly
+`docs/contracts.md` section 3.
+
+**Q: Why do `push`, `deploy-staging` and `deploy-prod` each recompute the same
+image name?**
+**A:** Jobs run on separate runners and share nothing by default — a variable
+written to `$GITHUB_ENV` is visible only to later steps of the job that wrote
+it. Cross-job communication goes through artifacts, job outputs or the pushed
+image itself, and a string like an image repository is not worth plumbing as a
+job output. Recomputing a pure, deterministic value from `GITHUB_REPOSITORY` in
+each job is simpler and cannot drift, as long as all three use the identical
+construction.
+
 ## Phase 2: Monitoring and incident drills
 
 <!-- entries appended as obs tasks finish -->
