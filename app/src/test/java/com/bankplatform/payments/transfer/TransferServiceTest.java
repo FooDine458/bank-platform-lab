@@ -5,6 +5,7 @@ import com.bankplatform.payments.account.AccountNotFoundException;
 import com.bankplatform.payments.account.AccountRepository;
 import com.bankplatform.payments.transaction.Transaction;
 import com.bankplatform.payments.transaction.TransactionRepository;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -32,6 +33,9 @@ class TransferServiceTest {
     @Mock
     private TransactionRepository transactionRepository;
 
+    @Mock
+    private EntityManager entityManager;
+
     @InjectMocks
     private TransferService transferService;
 
@@ -48,8 +52,6 @@ class TransferServiceTest {
     void transferMovesMoneyAndRecordsTransaction() {
         when(accountRepository.findByAccountNumberForUpdate("KHQR-0001")).thenReturn(Optional.of(sokha));
         when(accountRepository.findByAccountNumberForUpdate("KHQR-0002")).thenReturn(Optional.of(dara));
-        when(transactionRepository.save(any(Transaction.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
 
         TransferResponse response = transferService.transfer(
                 new TransferRequest("KHQR-0001", "KHQR-0002", new BigDecimal("100.00"), "LAB-001"));
@@ -58,7 +60,26 @@ class TransferServiceTest {
         assertThat(dara.getBalance()).isEqualByComparingTo("350.00");
         assertThat(response.status()).isEqualTo("COMPLETED");
         assertThat(response.reference()).isEqualTo("LAB-001");
-        verify(transactionRepository).save(any(Transaction.class));
+        // why: persist(), not save() — see the comment in TransferService. An
+        // insert is what makes the primary key reject a racing duplicate.
+        verify(entityManager).persist(any(Transaction.class));
+    }
+
+    @Test
+    void transferRejectsDuplicateReferenceBeforeMovingMoney() {
+        // why: unit-level twin of the double-spend regression test. The check
+        // runs before any lock or balance change, so a retried reference costs
+        // nothing.
+        when(transactionRepository.existsById("LAB-006")).thenReturn(true);
+
+        assertThatThrownBy(() -> transferService.transfer(
+                new TransferRequest("KHQR-0001", "KHQR-0002", new BigDecimal("100.00"), "LAB-006")))
+                .isInstanceOf(DuplicateReferenceException.class)
+                .hasMessageContaining("LAB-006");
+
+        assertThat(sokha.getBalance()).isEqualByComparingTo("500.00");
+        assertThat(dara.getBalance()).isEqualByComparingTo("250.00");
+        verifyNoInteractions(accountRepository, entityManager);
     }
 
     @Test
@@ -73,7 +94,7 @@ class TransferServiceTest {
 
         assertThat(sokha.getBalance()).isEqualByComparingTo("500.00");
         assertThat(dara.getBalance()).isEqualByComparingTo("250.00");
-        verify(transactionRepository, never()).save(any(Transaction.class));
+        verify(entityManager, never()).persist(any(Transaction.class));
     }
 
     @Test

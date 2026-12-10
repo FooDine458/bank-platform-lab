@@ -126,6 +126,88 @@ class PaymentApiIntegrationTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
+    @Test
+    void duplicateReferenceIsRejectedWithoutDebitingTwice() {
+        // why: regression test for a double spend. The reference is the primary
+        // key of the audit table, but Transaction has no @Version, so save()
+        // merged the existing row instead of inserting: the second request with
+        // the same reference debited the account again and history still showed
+        // one row. Balances and audit must agree, or neither is trustworthy.
+        BigDecimal before = balance("KHQR-0001");
+
+        ResponseEntity<TransferView> first = rest.postForEntity(
+                "/api/v1/transfers",
+                Map.of("fromAccount", "KHQR-0001", "toAccount", "KHQR-0002",
+                        "amount", 3.00, "reference", "IT-DUP"),
+                TransferView.class);
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+        BigDecimal afterFirst = balance("KHQR-0001");
+        assertThat(afterFirst).isEqualByComparingTo(before.subtract(new BigDecimal("3.00")));
+
+        ResponseEntity<String> second = rest.postForEntity(
+                "/api/v1/transfers",
+                Map.of("fromAccount", "KHQR-0001", "toAccount", "KHQR-0002",
+                        "amount", 3.00, "reference", "IT-DUP"),
+                String.class);
+
+        // why: 409, and — the part that actually matters — no second debit and
+        // still exactly one audit row.
+        assertThat(second.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(balance("KHQR-0001")).isEqualByComparingTo(afterFirst);
+        assertThat(historyCount("KHQR-0001", "IT-DUP")).isEqualTo(1);
+    }
+
+    @Test
+    void overdraftIsRejectedWithoutChangingBalances() {
+        BigDecimal fromBefore = balance("KHQR-0002");
+        BigDecimal toBefore = balance("KHQR-0001");
+
+        ResponseEntity<String> response = rest.postForEntity(
+                "/api/v1/transfers",
+                Map.of("fromAccount", "KHQR-0002", "toAccount", "KHQR-0001",
+                        "amount", 999999, "reference", "IT-OD"),
+                String.class);
+
+        // why: this was a 500 until InsufficientFundsException got a handler —
+        // the server claiming it was broken for a normal business rejection.
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(response.getBody()).contains("Insufficient funds");
+        assertThat(balance("KHQR-0002")).isEqualByComparingTo(fromBefore);
+        assertThat(balance("KHQR-0001")).isEqualByComparingTo(toBefore);
+        assertThat(historyCount("KHQR-0002", "IT-OD")).isZero();
+    }
+
+    @Test
+    void invalidTransfersAreRejectedWithBadRequest() {
+        // why: each of these returned 500 before TransferValidationException had
+        // a handler — malformed input must never look like a server fault.
+        assertBadRequest(Map.of("toAccount", "KHQR-0002", "amount", 1.00, "reference", "IT-V1"));
+        assertBadRequest(Map.of("fromAccount", "KHQR-0001", "toAccount", "KHQR-0002",
+                "amount", 1.00));
+        assertBadRequest(Map.of("fromAccount", "KHQR-0001", "toAccount", "KHQR-0002",
+                "amount", 0, "reference", "IT-V3"));
+        assertBadRequest(Map.of("fromAccount", "KHQR-0001", "toAccount", "KHQR-0002",
+                "amount", -5, "reference", "IT-V4"));
+        assertBadRequest(Map.of("fromAccount", "KHQR-0001", "toAccount", "KHQR-0001",
+                "amount", 1.00, "reference", "IT-V5"));
+    }
+
+    private void assertBadRequest(Map<String, Object> body) {
+        ResponseEntity<String> response =
+                rest.postForEntity("/api/v1/transfers", body, String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    private long historyCount(String accountNumber, String reference) {
+        TransactionView view = rest.getForObject(
+                "/api/v1/accounts/" + accountNumber + "/transactions", TransactionView.class);
+        assertThat(view).isNotNull();
+        return view.transactions().stream()
+                .filter(transaction -> reference.equals(transaction.reference()))
+                .count();
+    }
+
     private BigDecimal balance(String accountNumber) {
         BalanceView view = rest.getForObject("/api/v1/accounts/" + accountNumber + "/balance", BalanceView.class);
         assertThat(view).isNotNull();

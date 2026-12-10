@@ -5,6 +5,7 @@ import com.bankplatform.payments.account.AccountNotFoundException;
 import com.bankplatform.payments.account.AccountRepository;
 import com.bankplatform.payments.transaction.Transaction;
 import com.bankplatform.payments.transaction.TransactionRepository;
+import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,16 +17,32 @@ public class TransferService {
 
     private final AccountRepository accountRepository;
     private final TransactionRepository transactionRepository;
+    // why: constructor injection, not a @PersistenceContext field — the service
+    // is unit-tested by constructing it directly, and a field injected only by
+    // Spring would be null there (the first run of TransferServiceTest failed
+    // with exactly that NPE). Spring injects a shared EntityManager proxy.
+    private final EntityManager entityManager;
 
     public TransferService(AccountRepository accountRepository,
-                           TransactionRepository transactionRepository) {
+                           TransactionRepository transactionRepository,
+                           EntityManager entityManager) {
         this.accountRepository = accountRepository;
         this.transactionRepository = transactionRepository;
+        this.entityManager = entityManager;
     }
 
     @Transactional
     public TransferResponse transfer(TransferRequest request) {
         validate(request);
+
+        // why: the reference is the primary key of the audit table, so reusing
+        // one must fail before a single balance changes. Without this check a
+        // repeated reference debited the account twice while save() merged the
+        // existing audit row instead of inserting a new one — money left and the
+        // history still showed one row.
+        if (transactionRepository.existsById(request.reference())) {
+            throw new DuplicateReferenceException(request.reference());
+        }
 
         // why: lock in a stable order (by account number) so two opposite
         // transfers cannot deadlock each other in PostgreSQL
@@ -50,14 +67,20 @@ public class TransferService {
         to.credit(request.amount());
 
         // why: the debit and credit are dirty-checked by JPA, so only the audit
-        // record needs an explicit save inside the same transaction
-        Transaction transaction = transactionRepository.save(new Transaction(
+        // record needs an explicit write inside the same transaction. persist()
+        // rather than save(): the id is pre-assigned and Transaction has no
+        // @Version, so Spring Data's save() decides the row already exists and
+        // issues a merge — an UPDATE that cannot violate the primary key. An
+        // INSERT lets the database reject the racing duplicate, which rolls the
+        // whole transfer back instead of moving money twice.
+        Transaction transaction = new Transaction(
                 request.reference(),
                 from.getAccountNumber(),
                 to.getAccountNumber(),
                 request.amount(),
                 from.getCurrency(),
-                "COMPLETED"));
+                "COMPLETED");
+        entityManager.persist(transaction);
 
         return TransferResponse.from(transaction);
     }
