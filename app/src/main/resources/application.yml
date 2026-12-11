@@ -41,6 +41,13 @@ management:
   metrics:
     tags:
       application: payment-api
+    distribution:
+      # why: export histogram buckets (le) for http.server.requests so
+      # Prometheus can compute quantiles (p95) with histogram_quantile().
+      # Without this the registry only exports count/sum/max and a true
+      # p95 is impossible — the phase 2 Grafana dashboard needs it.
+      percentile-histogram:
+        http.server.requests: true
 
 logging:
   level:
