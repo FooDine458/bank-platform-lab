@@ -46,7 +46,10 @@ management:
       # Prometheus can compute quantiles (p95) with histogram_quantile().
       # Without this the registry only exports count/sum/max and a true
       # p95 is impossible — the phase 2 Grafana dashboard needs it.
-      percentile-histogram:
+      # NOTE the plural: `percentiles-histogram` (Spring Boot docs); the
+      # singular `percentile-histogram` is an unknown key that is silently
+      # ignored — no error, the buckets just never appear.
+      percentiles-histogram:
         http.server.requests: true
 
 logging:
