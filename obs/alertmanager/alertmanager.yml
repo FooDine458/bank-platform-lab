@@ -1,0 +1,51 @@
+# why: Alertmanager configuration for the payment-api alerts. This file is a
+# TEMPLATE — replace the two placeholders and load it into the cluster as the
+# `alertmanager-config` Secret (never commit real values, AGENTS.md section 5):
+#
+#   sed -e 's/TELEGRAM_BOT_TOKEN/<your-bot-token>/' \
+#       -e 's/TELEGRAM_CHAT_ID/<your-chat-id>/' \
+#       obs/alertmanager/alertmanager.yml \
+#     | kubectl -n monitoring create secret generic alertmanager-config \
+#         --from-file=alertmanager.yml=/dev/stdin
+#
+# kube-prometheus-stack is installed with
+# alertmanager.alertmanagerSpec.configSecret: alertmanager-config (see
+# obs/kube-prometheus-stack-values.yaml), so helm only knows the Secret's NAME;
+# the token never appears in values, renders or git history.
+
+global:
+  resolve_timeout: 5m
+
+route:
+  # why: one receiver for everything in this lab; group_by keeps a flapping pod
+  # from spamming the chat — one message per alertname+namespace per group.
+  receiver: telegram
+  group_by: ['alertname', 'namespace']
+  group_wait: 30s # wait for siblings before sending the first message
+  group_interval: 5m # wait between updates of a group
+  repeat_interval: 4h # re-send a still-firing alert every 4 h, not every minute
+
+receivers:
+  - name: telegram
+    telegram_configs:
+      # why: placeholders — real values live only in the Kubernetes Secret.
+      # Both tokens are bare (chat_id unquoted) so `sed` replaces the token
+      # itself: after substitution chat_id parses as an integer, which is what
+      # alertmanager requires. Loading this file verbatim fails loudly —
+      # "missing chat_id" — instead of silently sending to chat 0.
+      - bot_token: "TELEGRAM_BOT_TOKEN"
+        chat_id: TELEGRAM_CHAT_ID
+        parse_mode: HTML
+        # why: alertmanager ships a default telegram template that renders
+        # alertname, severity, description and labels — no custom template file
+        # needed for this lab.
+        message: '{{ template "telegram.default.message" . }}'
+
+# why: while a critical alert fires, suppress its warning twin (e.g. OOMKilled
+# critical vs PodRestarts warning) so one incident produces one message.
+inhibit_rules:
+  - source_matchers:
+      - severity="critical"
+    target_matchers:
+      - severity="warning"
+    equal: ['alertname', 'namespace']

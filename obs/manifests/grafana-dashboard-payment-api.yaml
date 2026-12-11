@@ -1,0 +1,124 @@
+# why: the Payment API dashboard (request rate, error rate, p95 latency, pod
+# restarts — the four panels required by TASKS.md phase 2). Applied with:
+#   kubectl apply -f obs/manifests/grafana-dashboard-payment-api.yaml
+#
+# It lives as a plain ConfigMap (not in helm values) because the grafana
+# subchart's `dashboards:` values render a ConfigMap that does NOT carry the
+# `grafana_dashboard: "1"` label the sidecar watches — kube-prometheus-stack's
+# own default dashboards add that label explicitly, and this manifest copies
+# that exact pattern. The sidecar (searchNamespace ALL) picks it up from any
+# namespace; we keep it in `monitoring` next to Grafana.
+#
+# The panel queries use `job=~".*payment-api.*"` (the ServiceMonitor target)
+# and `uri!~"/actuator.*"` (exclude probe traffic from the business numbers).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: payment-api-dashboard
+  namespace: monitoring
+  labels:
+    # why: exact label+value from grafana.sidecar.dashboards.label/labelValue
+    # in obs/kube-prometheus-stack-values.yaml — this is what makes the
+    # dashboard sidecar load the file.
+    grafana_dashboard: "1"
+data:
+  payment-api.json: |-
+    {
+      "annotations": {"list": []},
+      "editable": true,
+      "graphTooltip": 1,
+      "links": [],
+      "panels": [
+        {
+          "type": "stat",
+          "title": "Requests / s",
+          "description": "Non-actuator request rate, last 5 minutes.",
+          "gridPos": {"h": 4, "w": 8, "x": 0, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {"expr": "sum(rate(http_server_requests_seconds_count{job=~\".*payment-api.*\",uri!~\"/actuator.*\"}[5m]))", "legendFormat": "req/s", "refId": "A"}
+          ],
+          "fieldConfig": {"defaults": {"unit": "reqps", "decimals": 2, "color": {"mode": "fixed", "fixedColor": "blue"}}, "overrides": []},
+          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value", "graphMode": "area", "textMode": "auto"}
+        },
+        {
+          "type": "stat",
+          "title": "Error rate",
+          "description": "Share of 5xx responses, last 5 minutes.",
+          "gridPos": {"h": 4, "w": 8, "x": 8, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {"expr": "sum(rate(http_server_requests_seconds_count{job=~\".*payment-api.*\",status=~\"5..\",uri!~\"/actuator.*\"}[5m])) / sum(rate(http_server_requests_seconds_count{job=~\".*payment-api.*\",uri!~\"/actuator.*\"}[5m]))", "legendFormat": "5xx share", "refId": "A"}
+          ],
+          "fieldConfig": {"defaults": {"unit": "percentunit", "decimals": 2, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.01}]}}, "overrides": []},
+          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value", "graphMode": "area", "textMode": "auto"}
+        },
+        {
+          "type": "stat",
+          "title": "p95 latency",
+          "description": "95th percentile from http.server.requests histogram buckets.",
+          "gridPos": {"h": 4, "w": 8, "x": 16, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {"expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{job=~\".*payment-api.*\",uri!~\"/actuator.*\"}[5m])))", "legendFormat": "p95", "refId": "A"}
+          ],
+          "fieldConfig": {"defaults": {"unit": "s", "decimals": 3, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 0.5}, {"color": "red", "value": 1}]}}, "overrides": []},
+          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value", "graphMode": "area", "textMode": "auto"}
+        },
+        {
+          "type": "timeseries",
+          "title": "Request rate by status",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {"expr": "sum by (status) (rate(http_server_requests_seconds_count{job=~\".*payment-api.*\",uri!~\"/actuator.*\"}[5m]))", "legendFormat": "{{status}}", "refId": "A"}
+          ],
+          "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+          "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "none"}}
+        },
+        {
+          "type": "timeseries",
+          "title": "Error rate (5xx share)",
+          "description": "The metric behind the PaymentApiHighErrorRate alert.",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {"expr": "sum(rate(http_server_requests_seconds_count{job=~\".*payment-api.*\",status=~\"5..\",uri!~\"/actuator.*\"}[5m])) / sum(rate(http_server_requests_seconds_count{job=~\".*payment-api.*\",uri!~\"/actuator.*\"}[5m]))", "legendFormat": "5xx share", "refId": "A"}
+          ],
+          "fieldConfig": {"defaults": {"unit": "percentunit", "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.01}]}}, "overrides": []},
+          "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "none"}}
+        },
+        {
+          "type": "timeseries",
+          "title": "p95 latency by URI",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {"expr": "histogram_quantile(0.95, sum by (le, uri) (rate(http_server_requests_seconds_bucket{job=~\".*payment-api.*\",uri!~\"/actuator.*\"}[5m])))", "legendFormat": "{{uri}}", "refId": "A"}
+          ],
+          "fieldConfig": {"defaults": {"unit": "s", "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+          "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "none"}}
+        },
+        {
+          "type": "timeseries",
+          "title": "Pod restarts",
+          "description": "Restart count from kube-state-metrics — the PaymentApiPodRestarts and OOMKilled alerts read the same source.",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {"expr": "increase(kube_pod_container_status_restarts_total{namespace=\"payments-staging\",container=\"payment-api\"}[1h])", "legendFormat": "{{pod}}", "refId": "A"}
+          ],
+          "fieldConfig": {"defaults": {"unit": "short", "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.5}]}}, "overrides": []},
+          "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "none"}}
+        }
+      ],
+      "refresh": "30s",
+      "schemaVersion": 39,
+      "tags": ["payments", "obs-lane"],
+      "templating": {"list": []},
+      "time": {"from": "now-1h", "to": "now"},
+      "timezone": "utc",
+      "title": "Payment API",
+      "uid": "payment-api",
+      "version": 1
+    }

@@ -1,0 +1,184 @@
+# why: phase 2 monitoring stack for bank-platform-lab. Install with:
+#   helm upgrade --install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
+#     -n monitoring --create-namespace -f obs/kube-prometheus-stack-values.yaml
+# Shared values (namespace `monitoring`, release name, ports) come from
+# docs/contracts.md section 6, so the obs lane never invents its own names.
+
+# --- Prometheus server -------------------------------------------------------
+prometheus:
+  prometheusSpec:
+    # why: 15 s scrape interval gives the drill alerts a fast signal; the
+    # default 30 s would double the time we wait to see an alert fire.
+    scrapeInterval: 15s
+    # why: 24 h of metrics is plenty for the drills and keeps the TSDB small on
+    # the 8 GB laptop; retentionSize is a hard disk cap as a second safety net.
+    retention: 24h
+    retentionSize: 500MB
+    # why: explicit requests/limits — kube-prometheus-stack ships with none, and
+    # an unbounded Prometheus would happily eat the whole Colima VM.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+
+  # why: scrape the payment API through a ServiceMonitor instead of a static
+  # scrape config: service discovery keeps working when pods are rescheduled.
+  # namespaceSelector points at the Service in payments-staging (contracts section
+  # 4); the chart labels this object `release: kube-prometheus-stack` automatically,
+  # which is exactly what the default serviceMonitorSelector
+  # (serviceMonitorSelectorNilUsesHelmValues=true) matches — no selector changes.
+  additionalServiceMonitors:
+    - name: payment-api
+      endpoints:
+        # why: `http` is the Service port name in ci/helm/payment-api/templates/
+        # service.yaml; path and port come from docs/contracts.md section 1.
+        - port: http
+          path: /actuator/prometheus
+          interval: 15s
+          scheme: http
+      namespaceSelector:
+        matchNames:
+          - payments-staging
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: payment-api
+
+# --- Alert rules -------------------------------------------------------------
+# why: rules live in helm values so they are versioned and reviewed with the
+# release instead of being kubectl-applied drift. Short `for:` durations (1-2 min)
+# are deliberate: this is a single-node drill lab; production would use 5-10 min.
+# The `job=~".*payment-api.*"` matcher is intentionally loose so it matches
+# whatever job label prometheus-operator generates for the ServiceMonitor.
+additionalPrometheusRulesMap:
+  payment-api:
+    groups:
+      - name: payment-api.rules
+        rules:
+          # fires when the app target disappears (pod deleted / unschedulable)
+          # or is present but unreachable.
+          - alert: PaymentApiDown
+            expr: absent(up{job=~".*payment-api.*"}) == 1 or up{job=~".*payment-api.*"} == 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "payment-api is not being scraped"
+              description: "Prometheus has no healthy target for the payment API{{ if $labels.namespace }} in {{ $labels.namespace }}{{ end }}."
+          # fires when the Postgres pod is gone (scaled to 0) or not Ready —
+          # the database-down drill depends on this one.
+          - alert: PostgresDown
+            expr: absent(kube_pod_status_ready{namespace="payments-staging",pod=~"payment-api-postgres.*",condition="true"}) == 1 or kube_pod_status_ready{namespace="payments-staging",pod=~"payment-api-postgres.*",condition="true"} == 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "PostgreSQL for payment-api is down"
+              description: "No Ready postgres pod in payments-staging; transfers and balance reads will fail."
+          # 5xx share of non-actuator traffic over 5 minutes.
+          - alert: PaymentApiHighErrorRate
+            expr: |
+              sum(rate(http_server_requests_seconds_count{job=~".*payment-api.*",status=~"5..",uri!~"/actuator.*"}[5m]))
+                /
+              sum(rate(http_server_requests_seconds_count{job=~".*payment-api.*",uri!~"/actuator.*"}[5m]))
+                > 0.05
+            for: 2m
+            labels:
+              severity: warning
+            annotations:
+              summary: "payment-api error rate above 5%"
+              description: "{{ $value | humanizePercentage }} of requests failed in the last 5 minutes."
+          # true p95 from the Micrometer histogram buckets the app exports
+          # (app lane enabled percentiles-histogram for http.server.requests).
+          - alert: PaymentApiHighLatencyP95
+            expr: |
+              histogram_quantile(0.95,
+                sum by (le) (rate(http_server_requests_seconds_bucket{job=~".*payment-api.*",uri!~"/actuator.*"}[5m]))
+              ) > 1
+            for: 2m
+            labels:
+              severity: warning
+            annotations:
+              summary: "payment-api p95 latency above 1s"
+              description: "p95 is {{ $value | humanizeDuration }} over the last 5 minutes."
+          # any restart in the last 15 min — the OOMKilled drill trips this.
+          - alert: PaymentApiPodRestarts
+            expr: increase(kube_pod_container_status_restarts_total{namespace="payments-staging",container="payment-api"}[15m]) > 0
+            for: 0m
+            labels:
+              severity: warning
+            annotations:
+              summary: "payment-api pod is restarting"
+              description: "{{ $value | humanize }} restarts in the last 15 minutes."
+          # kube-state-metrics records the last termination reason per container;
+          # the OOM drill sets this to 1 until the pod is replaced.
+          - alert: PaymentApiOOMKilled
+            expr: kube_pod_container_status_last_terminated_reason{namespace="payments-staging",container="payment-api",reason="OOMKilled"} == 1
+            for: 0m
+            labels:
+              severity: critical
+            annotations:
+              summary: "payment-api container was OOMKilled"
+              description: "The container exceeded its memory limit and the kernel killed it."
+
+# --- Alertmanager ------------------------------------------------------------
+alertmanager:
+  alertmanagerSpec:
+    # why: the Telegram receiver (bot token + chat id) lives ONLY in the
+    # Kubernetes Secret `alertmanager-config` — never in helm values or git
+    # (AGENTS.md section 5). The Secret is created once from
+    # obs/alertmanager/alertmanager.yml (see obs/README.md); helm only
+    # references its name, so an upgrade never re-renders the token.
+    configSecret: alertmanager-config
+    resources:
+      requests:
+        cpu: 25m
+        memory: 64Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+
+# --- Grafana -----------------------------------------------------------------
+grafana:
+  # why: admin credentials come from a Secret so no password sits in values.
+  # Created once with `kubectl -n monitoring create secret generic grafana-admin ...`
+  # (obs/README.md step 2).
+  admin:
+    existingSecret: grafana-admin
+  # why: Loki datasource pinned with uid `loki` so Explore can query it; the
+  # default Prometheus datasource (uid `prometheus`) is provisioned by the chart
+  # itself and is what the dashboard panels reference.
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      uid: loki
+      access: proxy
+      url: http://loki.monitoring.svc:3100
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+  # why: the dashboard is deliberately NOT here: the grafana subchart renders
+  # values-based `dashboards:` entries into a ConfigMap that does not carry the
+  # `grafana_dashboard: "1"` label the sidecar watches (kube-prometheus-stack's
+  # own dashboards add that label explicitly). The dashboard is a plain manifest
+  # with the label instead — obs/manifests/grafana-dashboard-payment-api.yaml,
+  # applied with `kubectl apply -f` right after the helm installs.
+
+# --- k3s-specific cleanups ---------------------------------------------------
+# why: k3s runs the control plane in-process — there are no Endpoints/Service
+# objects for kube-controller-manager, kube-scheduler, kube-proxy or etcd, so the
+# chart's default monitors would sit DOWN forever and pollute the Targets page.
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false

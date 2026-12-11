@@ -1,0 +1,23 @@
+# why: Promtail ships every container's stdout/stderr to Loki — this is the
+# half of "logs in Grafana" that collects them. Install with:
+#   helm upgrade --install promtail grafana/promtail -n monitoring -f obs/promtail-values.yaml
+
+config:
+  clients:
+    # why: points at the SingleBinary loki service directly (gateway disabled in
+    # obs/loki-values.yaml); the namespace FQDN works from any namespace.
+    - url: http://loki.monitoring.svc:3100/loki/api/v1/push
+
+# why: promtail is a DaemonSet reading node logs — keep its footprint tiny so it
+# does not compete with Prometheus and the app for the laptop's memory.
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi
+
+# why: default pipeline keeps the Kubernetes metadata labels (namespace, pod,
+# container), which is what makes drill queries like
+# {namespace="payments-staging"} possible in Grafana Explore.

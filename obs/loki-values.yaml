@@ -1,0 +1,80 @@
+# why: Loki (log aggregation) for phase 2 — logs flow: pod stdout -> promtail
+# -> Loki -> Grafana Explore. Install with:
+#   helm upgrade --install loki grafana/loki -n monitoring -f obs/loki-values.yaml
+# Shared values (namespace, ports) come from docs/contracts.md section 6.
+
+# why: a single node holds everything — one Loki process with local filesystem
+# storage is the smallest thing that works; SimpleScalable/Distributed modes
+# would add read/write/backend StatefulSets this lab does not need.
+deploymentMode: SingleBinary
+
+loki:
+  # why: single-tenant lab; auth off means Grafana can query without a token.
+  # A real deployment would put an auth gateway in front instead.
+  auth_enabled: false
+  commonConfig:
+    # why: chart default replication_factor is 3 (sized for a real cluster);
+    # this lab runs ONE loki process, so the ring can never satisfy it — pushes
+    # fail with "at least 2 live replicas required, could only find 1". A
+    # single-node ring must have RF=1. Other commonConfig keys (path_prefix,
+    # compactor_grpc_address) merge from the chart defaults.
+    replication_factor: 1
+  # why: the chart ships schemaConfig={} and refuses to guess — v13/tsdb with a
+  # 24 h index period is the current recommended schema for filesystem storage.
+  schemaConfig:
+    configs:
+      - from: "2024-01-01"
+        store: tsdb
+        object_store: filesystem
+        schema: v13
+        index:
+          prefix: index_
+          period: 24h
+  storage:
+    # why: no S3/GCS in this lab — chunks stay on the node's persistent volume.
+    type: filesystem
+    filesystem:
+      chunks_directory: /var/loki/chunks
+      rules_directory: /var/loki/rules
+
+singleBinary:
+  # why: chart default is 0 replicas (SimpleScalable mode is the default);
+  # SingleBinary needs exactly one.
+  replicas: 1
+  # why: explicit bounds so Loki cannot starve Prometheus or the app on the
+  # 8 GB laptop; 1 GiB PVC keeps log chunks across pod restarts.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  persistence:
+    enabled: true
+    size: 1Gi
+
+# why: the gateway (nginx) only routes between read/write backends, which do not
+# exist in SingleBinary mode; promtail pushes straight to the loki service on 3100.
+gateway:
+  enabled: false
+
+# why: the chart defaults read/write/backend to 3 replicas each (SimpleScalable
+# mode); leaving them >0 while singleBinary.replicas=1 fails chart validation —
+# "more than zero replicas configured for both the single binary and simple
+# scalable targets". SingleBinary runs everything in the one process above.
+read:
+  replicas: 0
+write:
+  replicas: 0
+backend:
+  replicas: 0
+
+# why: the chart's default memcached caches request 9.6 GiB (chunks) + 1.2 GiB
+# (results) — sized for a real cluster and impossible on the 5.8 GB Colima VM
+# (pods sat Pending with "Insufficient memory"). They are read-performance
+# optimizations; a single-node lab does not need them.
+chunksCache:
+  enabled: false
+resultsCache:
+  enabled: false
