@@ -3,7 +3,9 @@
 # design here: AWS Academy Learner Lab rotates credentials every session, so an
 # S3 backend (which needs stable keys) would break on the next login.
 .terraform/
-.terraform.lock.hcl
+# why: the lock file IS committed (only the .terraform/ working dir is not) —
+# HashiCorp's guidance: it pins exact provider versions + checksums, so every
+# machine resolves the same AWS provider build.
 *.tfstate
 *.tfstate.*
 terraform.tfvars
