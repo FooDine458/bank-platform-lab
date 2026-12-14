@@ -1,0 +1,36 @@
+---
+# why: every shared value in one file, mirroring docs/contracts.md so the infra
+# lane and the rest of the repo agree on names instead of each inventing their
+# own (AGENTS.md section 3, rule 3).
+
+# --- users / SSH -------------------------------------------------------
+admin_user: bpladmin
+# why: a dedicated admin account instead of logging in as `ubuntu` forever —
+# the AMI user stays as the bootstrap path, `bpladmin` is the day-to-day one.
+admin_ssh_key: "{{ lookup('env', 'HOME') + '/.ssh/bpl-infra.pub' }}"
+# why: read from the workstation at runtime (lookup), never copied into the
+# repo — the public half is not secret, but committing keys is still a habit
+# worth avoiding.
+
+# --- firewall ----------------------------------------------------------
+k3s_pod_cidr: "10.42.0.0/16"
+# why: k3s/flannel's default pod CIDR; UFW uses it to scope the node_exporter
+# port to in-cluster scrapers only.
+node_exporter_port: 9100
+
+# --- application front end --------------------------------------------
+staging_host: payments.staging.local
+# why: contracts.md section 5 — the staging hostname, so the TLS certificate
+# SAN and the Nginx server_name match what the rest of the project expects.
+app_node_port: 30080
+# why: Nginx proxies to a NodePort instead of a ClusterIP because
+# 127.0.0.1:30080 is reachable from the host no matter which cluster IP the
+# Service is assigned.
+
+# --- database / backup (contracts.md sections 2 and 5) -----------------
+db_namespace: payments-staging
+db_deployment: payment-api-postgres
+db_name: payments
+db_user: payments
+backup_dir: /opt/bpl-backups
+backup_retention_days: 7

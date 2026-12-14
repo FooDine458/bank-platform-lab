@@ -1,0 +1,106 @@
+---
+- name: Install the base packages (UFW, fail2ban, curl, openssl)
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - fail2ban
+      - gnupg
+      - openssl
+      - ufw
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    # why: one task with cache_valid_time instead of a bare update_cache —
+    # re-running the playbook does not re-download the whole index every time.
+
+- name: Create the admin user for day-to-day SSH
+  ansible.builtin.user:
+    name: "{{ admin_user }}"
+    shell: /bin/bash
+    groups: sudo
+    append: true
+    create_home: true
+    # why: sudo group, not passwordless root — every privileged command stays
+    # attributable to a named account (audit trail, section 5 of AGENTS.md).
+
+- name: Install the admin SSH public key (key-only access)
+  # why: ansible.posix, not ansible.builtin — authorized_key moved out of
+  # ansible-core, and the FQCN keeps the linter (and future core removals) happy.
+  ansible.posix.authorized_key:
+    user: "{{ admin_user }}"
+    key: "{{ admin_ssh_key }}"
+    state: present
+
+- name: Disable SSH password authentication and root login
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/60-bpl-hardening.conf
+    mode: "0644"
+    content: |
+      # why: bank-grade baseline — keys only (nothing to brute-force), no root
+      # login (compromise of root is the whole box), no keyboard-interactive
+      # fallback that could re-enable passwords.
+      PasswordAuthentication no
+      PermitRootLogin no
+      KbdInteractiveAuthentication no
+  notify: Restart sshd
+
+- name: Allow SSH through UFW before enabling the firewall
+  community.general.ufw:
+    rule: allow
+    port: "22"
+    proto: tcp
+    # why: rules first, enable second — enabling a default-deny firewall before
+    # allowing SSH is the classic way to lock yourself out of a cloud VM.
+
+- name: Allow HTTP and HTTPS for the Nginx front end
+  community.general.ufw:
+    rule: allow
+    port: "{{ item }}"
+    proto: tcp
+  loop:
+    - "80"
+    - "443"
+
+- name: Allow node_exporter from the k3s pod network only
+  community.general.ufw:
+    rule: allow
+    port: "{{ node_exporter_port | string }}"
+    proto: tcp
+    from_ip: "{{ k3s_pod_cidr }}"
+    # why: Prometheus runs in a pod (10.42.0.0/16) and scrapes the node's 9100;
+    # opening it to the world would publish CPU/memory/disk of the host to the
+    # internet for anyone to read.
+
+- name: Set the default incoming policy to deny
+  community.general.ufw:
+    direction: incoming
+    policy: deny
+    # why: explicit default-deny — anything not allowed above is dropped, which
+    # is what makes the three allows meaningful.
+
+- name: Enable UFW
+  community.general.ufw:
+    state: enabled
+
+- name: Configure the fail2ban sshd jail (ban brute-force attempts)
+  ansible.builtin.copy:
+    dest: /etc/fail2ban/jail.d/sshd.local
+    mode: "0644"
+    content: |
+      # why: even with password auth off, scripted scanners still hammer port 22;
+      # banning them after 5 tries in 10 minutes keeps logs readable and the
+      # connection table small. 1h ban is long enough to be annoying, short
+      # enough not to lock out a legitimate person who mistypes a key.
+      [sshd]
+      enabled = true
+      maxretry = 5
+      findtime = 10m
+      bantime = 1h
+  notify: Restart fail2ban
+
+- name: Enable and start fail2ban
+  ansible.builtin.service:
+    name: fail2ban
+    state: started
+    enabled: true

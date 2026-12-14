@@ -1,0 +1,5 @@
+# why: the node's public IP only exists after `terraform apply`, so the runbook
+# substitutes it instead of committing an address that goes stale on every
+# stop/start (infra/README.md step 3 shows the one-liner).
+[bpl]
+node1 ansible_host=EIP_IP

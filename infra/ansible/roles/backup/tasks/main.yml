@@ -1,0 +1,39 @@
+---
+- name: Create the backup directory
+  ansible.builtin.file:
+    path: "{{ backup_dir }}"
+    state: directory
+    owner: "{{ admin_user }}"
+    group: "{{ admin_user }}"
+    mode: "0750"
+    # why: 0750 — pg_dump output contains customer balances, so it is readable
+    # by root and the admin group only, never by other users on the box.
+
+- name: Install the backup script as root-owned and non-writable
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../scripts/backup.sh"
+    dest: /usr/local/bin/bpl-backup
+    owner: root
+    group: root
+    mode: "0755"
+    # why: root-owned, 0755 — a script that runs as root and calls pg_dump must
+    # not be editable by the admin user, or an app-level compromise escalates.
+
+- name: Install the restore-test script as root-owned and non-writable
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../scripts/restore-test.sh"
+    dest: /usr/local/bin/bpl-restore-test
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Schedule a nightly backup at 02:15
+  ansible.builtin.cron:
+    name: "bank-platform-lab nightly pg_dump"
+    user: root
+    minute: "15"
+    hour: "2"
+    job: "/usr/local/bin/bpl-backup >> /var/log/bpl-backup.log 2>&1"
+    # why: cron rather than a systemd timer — one line, visible in `crontab -l`,
+    # and the log path is obvious when a backup fails at 2am. 02:15 is outside
+    # the usual lab hours so it never competes with a demo.

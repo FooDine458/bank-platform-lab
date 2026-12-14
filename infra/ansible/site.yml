@@ -1,0 +1,24 @@
+---
+# why: three plays, one entry point — harden first (so the box is never open
+# while the rest installs), then make it a cluster node, then add the backup
+# tooling. Re-running the whole playbook is idempotent: every task below either
+# checks `creates:`, uses a module that reports unchanged, or overwrites the
+# same file with the same content.
+
+- name: Harden the Ubuntu server
+  hosts: all
+  become: true
+  roles:
+    - common
+
+- name: Install k3s, the Nginx TLS proxy and node_exporter
+  hosts: all
+  become: true
+  roles:
+    - nodes
+
+- name: Install the backup and restore-test tooling
+  hosts: all
+  become: true
+  roles:
+    - backup
