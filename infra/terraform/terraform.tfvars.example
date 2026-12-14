@@ -1,0 +1,10 @@
+# why: copy to terraform.tfvars (gitignored) only if you want to override the
+# defaults; out of the box `terraform apply` works with the values in
+# variables.tf, so most sessions never need this file.
+#
+#   cp terraform.tfvars.example terraform.tfvars
+
+aws_region           = "ap-southeast-1"
+instance_type        = "t2.small"
+admin_cidr           = "0.0.0.0/0"
+ssh_public_key_path  = "~/.ssh/bpl-infra.pub"

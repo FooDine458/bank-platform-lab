@@ -1,0 +1,10 @@
+# why: local Terraform state holds the node's resource IDs, and terraform.tfvars
+# may hold region-specific values — neither belongs in git. State is local by
+# design here: AWS Academy Learner Lab rotates credentials every session, so an
+# S3 backend (which needs stable keys) would break on the next login.
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+crash.log
