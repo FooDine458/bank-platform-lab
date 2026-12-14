@@ -363,6 +363,37 @@ the crashlooping surge pod was scaled away. Reverting a change exactly is
 therefore cheaper than applying a "new" change: no extra pod, no extra pull,
 and the rollout completes as soon as the bad surge pod terminates.
 
+**Q: Why did the balance endpoint hang for 30 seconds instead of returning an error immediately?**
+**A:** The request thread calls HikariCP's `getConnection()`, which blocks for
+up to `connectionTimeout` (30 s by default) waiting for a free or creatable
+connection before it throws. With postgres gone every request paid the full
+wait — the 11 Dec logs show the first WARN at 11:49:29 and the first
+`Connection is not available, request timed out` at 11:49:59, exactly 30
+seconds later. This is called a *slow failure*: it is worse than a fast error
+because it occupies Tomcat threads and makes clients time out instead of
+retrying quickly.
+
+**Q: The pod was Ready the whole time the database was down. Is that a bug?**
+**A:** It is a configuration gap. The readiness probe hit
+`/actuator/health/readiness`, which only reflects Spring's `readinessState`
+(startup/shutdown) and knows nothing about the datasource, so kubelet kept the
+pod in the Service endpoints and the ingress kept routing to an app that could
+not answer. Including the datasource in the readiness group
+(`management.endpoint.health.group.readiness.include`) would have removed the
+pod from rotation within seconds and turned 30-second hangs into immediate
+502s — the classic trade: a readiness check that is too strict causes
+restarts, too loose causes slow failures.
+
+**Q: Why did `PostgresDown` fire in 70 seconds while the app's own error-rate
+alert only fired after the outage was over?**
+**A:** `PostgresDown` reads `kube_pod_status_ready` from kube-state-metrics —
+the kubelet's view of the postgres pod, which goes false the moment the pod is
+deleted, regardless of what the app thinks. The error-rate alert reads
+`http_server_requests_seconds_count`, and those counters only advance when a
+request *completes*; hung requests are invisible until they time out ~30 s
+later and finish with a 500. Infrastructure signals gave the early warning,
+application signals confirmed the damage retroactively — you need both layers.
+
 ## Phase 3: Infrastructure as code
 
 <!-- entries appended as infra tasks finish -->
