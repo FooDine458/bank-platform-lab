@@ -394,6 +394,35 @@ request *completes*; hung requests are invisible until they time out ~30 s
 later and finish with a 500. Infrastructure signals gave the early warning,
 application signals confirmed the damage retroactively — you need both layers.
 
+**Q: What does `helm rollback` do to the release history — can you get back to the broken state?**
+**A:** Rollback does not delete anything; it applies the target revision's
+stored manifest as a *new* revision. This drill's history reads 13 `deployed`
+→ 14 `failed` → 15 `deployed` ("Rollback to 13"), so every step including the
+broken one stays on record — which is what an auditor (or an interview
+examiner) wants: you can prove what shipped, what failed and what restored
+service. Getting *back* to the broken state is just another rollback to 14.
+
+**Q: Why did the pipeline go red while every user request returned 200?**
+**A:** Because `helm upgrade --wait` couples job success to *rollout* success,
+not to "the manifest was applied". The bad pod was applied fine but never
+became Ready (it could not start a server), so `--wait` timed out after 5
+minutes and exited non-zero. Meanwhile the Service only routes to Ready
+endpoints and the old pod was still Ready — so users were unaffected while
+the gate correctly failed. Without `--wait` the same deploy would have been a
+green job and a silently broken cluster; the flag is load-bearing.
+
+**Q: The drill ended with a rollback — what would you have done if the
+rollback had not fixed it?**
+**A:** Rollback restores configuration, so if it had not fixed the app the
+cause would not have been configuration — I would verify the restored revision
+actually rendered the old values (`helm get manifest payment-api -n
+payments-staging | grep DB_HOST`), then check the layer the rollback cannot
+touch: image content (bad tag pushed under an old version), the Secret
+(password rotated), or the database itself. The decision point is comparing
+`helm history` (what we asked for) against the pod's actual spec and logs
+(what we got): if they match and it still fails, roll forward with a new
+release that fixes it instead of rolling back again.
+
 ## Phase 3: Infrastructure as code
 
 <!-- entries appended as infra tasks finish -->
