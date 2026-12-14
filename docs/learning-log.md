@@ -338,7 +338,30 @@ response, not just the money movement.
 
 ## Phase 2: Monitoring and incident drills
 
-<!-- entries appended as obs tasks finish -->
+**Q: What is the difference between a memory request and a memory limit?**
+**A:** The *request* is what the scheduler reserves when placing the pod — it
+guarantees the node has room. The *limit* is the hard cgroup ceiling: the
+kernel's OOM killer SIGKILLs the container the moment usage touches it. Drill 2
+set the limit (256Mi) below the app's measured steady state (peak 352.6 MiB),
+so the kill was deterministic. Requests and limits can differ; requests alone
+never stop a container from dying.
+
+**Q: The Alertmanager logs showed no notification lines — how did you prove the Telegram alerts were delivered?**
+**A:** From metrics, not logs: `alertmanager_notifications_total{integration=
+"telegram"}` counts successful dispatches and
+`alertmanager_notifications_failed_total` counts failures by reason. It read
+8 sent / 0 failed while the default `info` log level hid every notify line —
+counters are emitted regardless of log level, so they are the more reliable
+evidence. The lesson generalises: when a log is suspiciously empty, check
+whether the log level even allows the line before concluding nothing happened.
+
+**Q: Why did restoring the memory limit reuse the old ReplicaSet instead of creating a new pod?**
+**A:** A ReplicaSet is selected by `pod-template-hash`, a hash of the pod
+template. The restore patch made the template byte-identical to the original
+one, so Kubernetes matched the existing ReplicaSet and simply kept its pod —
+the crashlooping surge pod was scaled away. Reverting a change exactly is
+therefore cheaper than applying a "new" change: no extra pod, no extra pull,
+and the rollout completes as soon as the bad surge pod terminates.
 
 ## Phase 3: Infrastructure as code
 
