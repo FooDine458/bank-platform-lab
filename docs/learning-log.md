@@ -425,4 +425,54 @@ release that fixes it instead of rolling back again.
 
 ## Phase 3: Infrastructure as code
 
-<!-- entries appended as infra tasks finish -->
+**Q: Why is Terraform state stored locally instead of in an S3 bucket, which
+is the usual production advice?**
+**A:** Because of how AWS Academy Learner Lab works: it issues new temporary
+credentials every session, and an S3 backend needs stable credentials to
+authenticate on every `plan`/`apply` — so the backend would break the moment
+you log in again. Local state is also gitignored (`.gitignore` in
+`infra/terraform/`), so nothing sensitive can be committed by accident. The
+real-world lesson is that "always use remote state" assumes stable
+credentials and a team; when that assumption is false, local state is the
+correct engineering choice — you move to S3 + DynamoDB locking when you get a
+long-lived account and more than one person applying.
+
+**Q: You configured two firewalls — the AWS Security Group and UFW on the
+server. Isn't that redundant?**
+**A:** They are redundant on purpose, because they fail in different ways. The
+Security Group is enforced by AWS *outside* the machine: it survives an OS
+compromise, needs no agent, and can only be changed through the AWS API with
+your credentials. UFW runs *inside* the host and protects against threats the
+perimeter cannot see — for example a process already on the box probing
+internal ports, or a rule accidentally opened in the cloud layer. In this lab
+the Security Group exposes 22/80/443 only (6443 is deliberately closed so
+kubectl must go over an SSH tunnel), while UFW additionally scopes the
+node_exporter port (9100) to the pod CIDR 10.42.0.0/16 — a granularity the
+Security Group cannot express. The interview answer: defence in depth means
+each layer must be able to catch what the other one misses.
+
+**Q: Your restore test compares row counts. Is that enough to call a backup
+"valid"?**
+**A:** It is a necessary first check, not a complete one. It proves the dump
+is structurally sound (gzip integrity, statements parse with
+`ON_ERROR_STOP=1`) and that the data landed — but row counts can match while
+individual values are wrong or stale. A stronger test, in order: compare a
+checksum of a specific table (`pg_dump --data-only` vs `md5` of a `SELECT`),
+run the application's own read path against the restored database (the
+balance endpoint returning 200 from restored data), and restore a *timed*
+backup to measure RPO. What matters for the interview is the principle: a
+backup is a hypothesis until it has been restored — `scripts/restore-test.sh`
+exists because `pg_dump` exiting 0 only means the dump *ran*, not that you can
+get your data back.
+
+**Q: Why disable Traefik when installing k3s? Doesn't k3s already give you an
+ingress?**
+**A:** k3s ships Traefik pre-installed and bound to host ports 80/443, which
+is exactly where this project's Nginx needs to listen for the TLS termination
+step. Two ingress controllers fighting over the same ports means one of them
+crash-loops or, worse, silently answers half the traffic with the wrong
+backend. The plan required Nginx with TLS (a skill already demonstrated by
+hand in the AWS Academy labs), so `--disable traefik` hands port ownership to
+Nginx, which proxies to the app's stable NodePort (30080). The general rule:
+decide who owns the ingress *before* installing, not after the port conflict
+appears in `kubectl get pods -A`.
