@@ -476,3 +476,63 @@ hand in the AWS Academy labs), so `--disable traefik` hands port ownership to
 Nginx, which proxies to the app's stable NodePort (30080). The general rule:
 decide who owns the ingress *before* installing, not after the port conflict
 appears in `kubectl get pods -A`.
+
+---
+
+## 17 Dec: six pipelines cancelled because a self-hosted runner died quietly
+
+**Symptom:** every push to `main` between 11 and 14 Dec produced a workflow
+where build/test/sonar/trivy/push all went green, then `deploy-staging` sat
+"waiting for a runner" until GitHub cancelled the whole run after 24 hours.
+Six runs in a row, same shape — `gh run list` showed `completed / cancelled`,
+not `failure`, which made it look like GitHub's problem rather than ours.
+
+**Cause:** the self-hosted runner process on this laptop was killed on
+11 Dec (`runner.log` ends with `Exiting with unknown error code: 143` — SIGTERM)
+and nothing restarted it. The k3d cluster had also died with the machine
+(`k3d cluster list` → `0/1` servers, containers `Exited (137)`). A
+GitHub-hosted runner cannot take over those jobs by design: they run on
+`runs-on: self-hosted` because the cluster sits behind the laptop's NAT. So
+the jobs had nowhere to run, and a queued self-hosted job is not an error —
+it just waits until the 24-hour cancellation deadline.
+
+**Fix:** `k3d cluster start bank-lab` (all pods returned, readiness `UP`),
+`./run.sh` in `.github-runner/` (log: `Listening for Jobs`), then
+`gh run rerun <id> --failed` on the last cancelled run. All six jobs green,
+`deploy-staging` finished in 45s, and the staging pod came up on image
+`5ce28e4` — the exact tag the cancelled run had failed to deploy days
+earlier.
+
+**Q: Why did the pipeline show `cancelled` instead of `failed` when the
+runner was dead?**
+**A:** `failed` means a job ran and its steps returned non-zero. Nothing ran
+here — the job was assigned to a runner that never picked it up, so after 24
+hours GitHub cancelled the run and reported `cancelled`. That distinction is
+what made the outage easy to miss: a red X invites investigation, a grey
+cancel looks like someone (or some timeout) chose to stop it. In an interview
+this is the "monitor your own pipeline" lesson: a deploy job that never
+finishes is as broken as one that errors, and the runner's `status=offline`
+in `gh api .../actions/runners` was the one signal that named the cause
+immediately.
+
+**Q: Why use a self-hosted runner at all if GitHub-hosted ones are more
+reliable?**
+**A:** Only the two deploy jobs need it. Build, test, Sonar and Trivy need
+nothing but Docker and a JDK, so they stay on GitHub-hosted runners where
+there is nothing to babysit. The deploy jobs must reach a k3s cluster running
+in Colima on this laptop, behind NAT — an address GitHub's runners cannot
+route to. So the trade was deliberate: accept the operational burden of a
+runner we own (and its failure mode above) in exchange for the cluster
+staying local and free. The mitigation we do not yet have: nothing restarts
+the runner after a reboot, which is the next item on the board.
+
+**Q: `k3d cluster start` brought the whole monitoring stack back — is that
+recovery, or luck?**
+**A:** Recovery, because everything that matters was declared as code: pods
+came back from their Deployments, the Prometheus PVC still held the alert
+history, and the app's readiness returned `UP` without anyone re-deploying.
+The only manual steps were starting two processes (cluster and runner) that
+have no auto-start yet. That gap is exactly what the infra lane's Phase 3
+work exists to close — a LaunchAgent for the runner and a documented
+runbook for the cluster turn "I restarted four things and hoped" into a
+procedure.
